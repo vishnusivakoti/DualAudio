@@ -107,8 +107,8 @@ public sealed class SyncCoordinator
             }
         }
 
-        // Immediately flush pre-decoded startup packets so Packet #1 lands with zero decode delay
-        _packetEngine.FlushStartupPackets();
+        // Start live source (if applicable) and immediately flush startup packets after ACK
+        _packetEngine.StartSourceAndFlushStartup();
         return true;
     }
 
@@ -130,8 +130,16 @@ public sealed class SyncCoordinator
                 var leader = _engines.First(e => e.FirstMusicTimestamp == minFirst);
 
                 Console.WriteLine($"Post-alignment Packet #1 spread: {spreadMs:F3} ms ({leader.Label} first)");
-                Console.WriteLine($"Packet ladder: {string.Join(" -> ", _config.PacketSizeLadderMs)} ms " +
-                                  $"(AutoRamp={(_config.AutoRampEnabled ? "ON" : "OFF")})");
+                if (_packetEngine.IsLive)
+                {
+                    Console.WriteLine($"Live mode: fixed {_config.LivePacketSizeMs} ms packets " +
+                                      $"(max buffer {_config.LiveMaxBufferMs} ms, auto-ramp disabled for low latency)");
+                }
+                else
+                {
+                    Console.WriteLine($"Packet ladder: {string.Join(" -> ", _config.PacketSizeLadderMs)} ms " +
+                                      $"(AutoRamp={(_config.AutoRampEnabled ? "ON" : "OFF")})");
+                }
                 Console.WriteLine("Dual playback running. Press Enter to stop.");
                 Console.WriteLine();
             }
@@ -150,7 +158,7 @@ public sealed class SyncCoordinator
                 int activeMs = _packetEngine.ActivePacketSizeMs;
                 string rampNote = "";
 
-                if (_config.AutoRampEnabled)
+                if (_config.AutoRampEnabled && !_packetEngine.IsLive)
                 {
                     if (spreadMs <= _config.SyncThresholdMs)
                     {

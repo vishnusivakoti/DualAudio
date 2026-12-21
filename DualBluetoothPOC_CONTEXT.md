@@ -1,9 +1,9 @@
 # Dual Bluetooth Audio Sharing — Project Context & Engineering Handoff
 
-**Last updated:** 21 December 2026 (23:49 IST)  
+**Last updated:** 22 December 2026 (00:33 IST)  
 **Project / proof of concept:** `DualBluetoothPOC`  
 **Current focus:** Single Windows laptop → 2 Bluetooth headphones (no Wi-Fi/WebSockets/multi-host scope yet).  
-**Status:** Modular, config-driven, decode-once packetized fan-out engine validated on test laptop (`0` underflows, `0` host drift up to `85 s`, adaptive ramp `10 → 1000 ms`, subjective sync reported good). Objective acoustic measurement (`< 10 ms` target) and live system/app audio capture (E4) are next.
+**Status:** **E4 live system/app audio capture VALIDATED on Windows 11 Build `26320`** using Process Loopback (`excluding self PID`) + `SpeakerSilencer` (auto save/zero/restore speaker volume). Confirmed working on **Brave and Netflix** with clean earbud-to-earbud sync, crackle-free playback, speaker volume restore on exit, and total latency vs. wired laptop speakers reduced from **`~500 ms` → `~100 ms`** (Classic Bluetooth A2DP hardware floor). Next: E5 movie/lip-sync refinement, long-session drift keeper, and E6 cross-brand testing.
 
 ---
 
@@ -35,31 +35,34 @@ The key differentiator is cross-brand and cross-platform audio sharing. Users sh
 Rather than recreate Bluetooth radio transport, the POC uses Windows WASAPI shared mode to drive independent stereo A2DP render endpoints. Audio is **decoded once**, normalized/resampled **once** to `48 kHz` stereo float PCM, sliced into **immutable shared `AudioPacket` objects**, and pushed into independent per-device queues.
 
 ```text
-                       test.mp3 (local test source)
-                                    │
-                                    ▼
-                        PacketEngine (decode once)
-                   AudioFileReader → ToStereo (if mono)
-                    → WdlResamplingSampleProvider (48 kHz)
-                                    │
-                    Pre-decoded startup (10 × 10 ms)
-                  + dynamic packets (10→50→200→500→1000 ms)
-                     (same immutable AudioPacket shared)
-                       ┌────────────┴────────────┐
-                       ▼                         ▼
-                InsertEngine A            InsertEngine B
-              (ConcurrentQueue +        (ConcurrentQueue +
-               independent Vol +         independent Vol +
-               probe ACK + stats)        probe ACK + stats)
-                       │                         │
-                 WasapiOut A               WasapiOut B
-              (Shared, event-sync,      (Shared, event-sync,
-                   100 ms)                   100 ms)
-                       │                         │
-              Windows Audio Engine      Windows Audio Engine
-              MediaTek BT (A2DP A)      MediaTek BT (A2DP B)
-                       │                         │
-                 OnePlus Buds 4         OPPO Enco Air3 Pro
+  Audio source (selectable via appsettings.json or CLI):
+   • File     → FileAudioSource (test.mp3, ramp 10→1000 ms)
+   • Loopback → LoopbackAudioSource (WasapiLoopbackCapture)
+   • Process  → ProcessLoopbackAudioSource (Win11 ActivateAudioInterfaceAsync)
+                         │  (default: System excl. self PID — zero feedback)
+                         ▼
+               PacketEngine (single pipeline)
+           IAudioSource → ToStereo (if mono)
+            → WdlResamplingSampleProvider (48 kHz)
+         Live: fixed 5 ms packets, 15 ms max buf
+         File: pre-decode 10×10 ms, ramp 10→1000 ms
+              (same immutable AudioPacket shared)
+                ┌────────┴────────┐
+                ▼                 ▼
+         InsertEngine A    InsertEngine B
+       (ConcurrentQueue + (ConcurrentQueue +
+        independent Vol +  independent Vol +
+        probe ACK + stats) probe ACK + stats)
+                │                 │
+          WasapiOut A       WasapiOut B
+      (Live: 10 ms; File: 100 ms, Shared, event-sync)
+                │                 │
+       MediaTek BT (A2DP) MediaTek BT (A2DP)
+                │                 │
+          OnePlus Buds 4   OPPO Enco Air3 Pro
+
+  SpeakerSilencer: saves Speaker (Realtek(R) Audio) % + Mute → sets 0%
+                   during live Process mode → restores on Enter/Ctrl+C/exit
 ```
 
 ### Key architectural decisions
@@ -106,21 +109,29 @@ Rather than recreate Bluetooth radio transport, the POC uses Windows WASAPI shar
 
 ```text
 DualBluetoothPOC/
-├── appsettings.json             # Runtime config (devices, volumes, delays, packet ladder, thresholds)
-├── AudioConfig.cs               # Typed config models + JSON loader + validation
-├── AudioPacket.cs               # Immutable shared PCM packet + silence/probe helper
-├── DeviceManager.cs             # Stereo A2DP endpoint resolver (excludes Hands-Free/Headset) + diagnostics
-├── DualBluetoothPOC.csproj      # .NET 10 project + NAudio 2.2.1 + copies appsettings.json to output
-├── DualBluetoothPOC_CONTEXT.md  # This context/handoff document
-├── InsertEngine.cs              # Per-device queue, WasapiOut, volume, probe ACK, telemetry
-├── PacketEngine.cs              # Decode-once producer, single 48 kHz resampler, dynamic packet sizing
-├── Program.cs                   # Thin entry point wiring config, devices, engines, coordinator
-├── SyncCoordinator.cs           # Warm-up, probe/ACK alignment, auto ramp controller, live monitor
-├── test.mp3                     # Current test audio (6.99 MB, 44.1 kHz, 32-bit float decoded, 2 ch)
-├── e35_capture.wav              # Leftover E3.5 mic capture artifact (2.43 MB — safe to delete)
+├── .gitignore                    # Ignores bin/, obj/, *.wav, test.mp3
+├── appsettings.json              # Runtime config (SourceMode, devices, live/file latencies, ramp)
+├── AudioConfig.cs                # Typed config models + JSON loader + CLI overrides + validation
+├── AudioPacket.cs                # Immutable shared PCM packet + silence/probe helper
+├── DeviceManager.cs              # Stereo A2DP endpoint resolver (excludes Hands-Free/Headset) + diagnostics
+├── DualBluetoothPOC.csproj       # .NET 10 project + NAudio 2.2.1 + copies appsettings.json to output
+├── DualBluetoothPOC_CONTEXT.md   # This context/handoff document
+├── FileAudioSource.cs            # IAudioSource wrapper for local audio files (test.mp3)
+├── IAudioSource.cs               # Common source interface (File / Loopback / Process)
+├── InsertEngine.cs               # Per-device queue, WasapiOut, volume, probe ACK, telemetry
+├── LiveFloatRingBuffer.cs        # Thread-safe live PCM ring buffer (drop-oldest overflow, zero-pad empty)
+├── LoopbackAudioSource.cs        # Endpoint loopback via WasapiLoopbackCapture (blocks output collision)
+├── PacketEngine.cs               # Single-pass producer, 48 kHz resampler, live pacing & file ramp
+├── ProcessLoopbackAudioSource.cs # Win11 ActivateAudioInterfaceAsync (system excl. self PID or single app)
+├── Program.cs                    # Thin entry point; non-blocking Enter / Ctrl+C shutdown loop
+├── SpeakerSilencer.cs            # Saves/zeros/restores Speaker volume & mute on Enter/Ctrl+C/ProcessExit
+├── SyncCoordinator.cs            # Warm-up, probe/ACK alignment, auto ramp controller, live monitor
+├── test.mp3                      # Local test audio (6.99 MB, 44.1 kHz, 32-bit float decoded, 2 ch)
 ├── bin/
 └── obj/
 ```
+
+**Git checkpoint:** Initialized Git repository; E3.8 modular baseline committed at `5b9610b`. Leftover `e35_capture.wav` deleted.
 
 ---
 
@@ -194,16 +205,42 @@ Split into modular single-purpose files (`AudioConfig`, `DeviceManager`, `AudioP
   - Steady `Diff` matched the exact inserted alignment frame count (`115 frames = 2.40 ms`, `42 frames = 0.88 ms`, `140 frames = 2.92 ms`, `2 frames = 0.04 ms`), toggling by `10.00 ms` only due to WASAPI's `10 ms` pull chunk.
   - Every run ramped smoothly `10 → 50 → 200 → 500 → 1000 ms` with **`0` underflows** and **zero measurable host drift**.
 
+### E4.1 — Windows 11 Process Loopback (`excluding self PID`) initial run (PASS)
+Added `IAudioSource` abstraction with `FileAudioSource`, `LoopbackAudioSource`, `ProcessLoopbackAudioSource` (using `ActivateAudioInterfaceAsync` + `IAgileObject` + `AudioClient`), `LiveFloatRingBuffer`, and CLI overrides (`dotnet run -- file | loopback [device] | process [name|system]`).
+- **Initial live config:** `LivePacketSizeMs = 20`, `LiveMaxBufferMs = 200`, `WasapiLatencyMs = 100`.
+- **Result (Brave + Netflix, `98 s` run):**
+  - Windows 11 Process Loopback activated cleanly on Build `26320` on the very first run (`48000 Hz, 32-bit IEEE float, 2 ch`).
+  - `Diff` held **`0.00 ms`** for nearly the entire `98 s` (`+10.00 ms` only on WASAPI chunk boundaries).
+  - `UF` hit `4, 4` once at startup and never increased again for `98 s`.
+  - **Findings:** Total delay vs. laptop speaker was **`~500 ms`** (`~210 ms` queue + `100 ms` `WasapiOut` + `~150–200 ms` BT A2DP). Audio also played aloud from `Speaker (Realtek(R) Audio)` simultaneously.
+
+### E4.2 — Live latency reduction (`20/200/100 → 10/40/30 ms`) + speaker mute check (PASS)
+- **Result (`112 s` Netflix run):**
+  - `Buf(ms)` dropped from `210 ms` to **`20–30 ms`**.
+  - `UF` stayed flat at **`2, 2`** for `94 s`, then climbed at `t = 96–112 s` (`UF: 11, 8`) as `Buf` slowly drained from `30–40 ms` → `10 ms` — **proving ~320 ppm clock drift** between Realtek's capture clock and the Bluetooth earbuds' render clocks.
+- **Speaker silencing discovery on Build `26320`:**
+  - Pressing hardware Mute key muted earbuds too in first quick test.
+  - Dragging `Speaker (Realtek(R) Audio)` Volume slider down to **`0`** (Windows shows `× 0` on speaker icon) silenced the laptop speakers completely while **both earbuds kept playing cleanly**!
+
+### E4.3 — `SpeakerSilencer` + ultra-low live config (`5/15/10 ms`) (PASS)
+Added `SpeakerSilencer.cs` (saves exact speaker `%` and `Mute` state, sets volume to `0%` while live Process mode runs, restores on **Enter**, **`Ctrl+C`**, and **`ProcessExit`**) and replaced blocking `Console.ReadLine()` with a non-blocking key loop so `Ctrl+C` exits and restores immediately.
+- Tightened live settings to `LivePacketSizeMs = 5`, `LiveMaxBufferMs = 15`, `LiveWasapiLatencyMs = 10` (matches `10.00 ms` `DefaultDevicePeriod`; producer poll sleep `1 ms`).
+- **User-reported verified results (3–5 min Netflix/YouTube check):**
+  - Total earbud delay vs. wired laptop speaker dropped from **`~500 ms` → `~100 ms`** (user confirmed `Speaker` stayed at `0%` and only raised it manually to measure delay).
+  - **OnePlus vs. OPPO:** cleanly synced.
+  - **Audio quality:** crackle-free.
+  - **Speaker restore:** original `%` restored properly on exit.
+
 ---
 
 ## 5. Open Engineering Issues & Honest Caveats
 
-1. **Exact acoustic offset (`< 10 ms` target) is still unmeasured.** Subjective listening is good, and host-side clock diff is locked to the frame, but post-WASAPI Bluetooth/DSP/earbud latency has not been measured acoustically yet.
-2. **Long-term drift beyond `~85 s` is not yet tested.** A 5–10+ minute playback test (and reconnect test) is still needed to rule out slow crystal-clock drift between earbuds.
-3. **Packet size trade-off (`1000 ms`):** Great for low-overhead local music, but adds up to `~1–2.5 s` before pause/seek/stop drains. For **live system audio, movies, and games (E4/E5)**, keep packet size capped lower (`10–40 ms`) and add queue flush on pause/seek.
-4. **Local file only:** `PacketEngine` currently reads only `test.mp3`; system/app audio capture (E4) is not built yet.
-5. **Single laptop / single earbud pair:** Cross-brand behavior (`OnePlus Buds 3`, `boAt`, `Pebble`) and other Bluetooth controllers (Intel/Realtek/Qualcomm) are untested.
-6. **Housekeeping:** No `.git` repo initialized yet; leftover `e35_capture.wav` (`2.43 MB`) can be removed.
+1. **Exact acoustic offset (`< 10 ms` earbud-to-earbud) is still unmeasured.** Subjective sync is good across both file and live modes; phone recording + Audacity can quantify true ms offset later.
+2. **Realtek capture clock vs. Bluetooth render clock drift (~320 ppm observed in E4.2):** On very long live sessions (minutes to hours) with a tight `15 ms` buffer, `Buf` can slowly drain and cause underflows (observed at `t = 96 s` in E4.2; not reported audibly in E4.3 check). A future **live drift keeper** (micro-silence insertion or slight adaptive resampling) will make multi-hour movies rock-solid.
+3. **Classic Bluetooth A2DP hardware floor (`~100 ms` vs. wired speaker):** Cannot be reduced further in user-mode C#. For **browser video lip-sync** (Netflix/YouTube), browsers only auto-delay video when Windows reports the output device's true latency—solving this seamlessly for a consumer product requires a **virtual audio render driver** reporting `~100–200 ms` latency (whereas VLC already supports manual `J`/`K` sync offset).
+4. **Speaker silencing quirk:** `SpeakerSilencer` sets `MasterVolumeLevelScalar = 0f` (verified on this Realtek driver + Build `26320`). Needs verification across other laptops/drivers; a virtual audio sink remains the universal fallback for production.
+5. **Single laptop / single earbud pair:** Cross-brand testing (`OnePlus Buds 3`, `boAt`, `Pebble`) and other BT adapters (Intel/Realtek/Qualcomm) are still pending.
+6. **File vs. live packet size trade-off:** File mode still ramps up to `1000 ms` packets (`MaxBufferMs = 2500 ms`); live mode uses fixed `5 ms` / `15 ms` max buffer / `10 ms` `WasapiOut`.
 
 ---
 
@@ -211,7 +248,10 @@ Split into modular single-purpose files (`AudioConfig`, `DeviceManager`, `AudioP
 
 ```json
 {
+  "SourceMode": "Process",
   "AudioFile": "test.mp3",
+  "LoopbackDeviceName": "Speaker",
+  "ProcessName": "system",
   "TargetSampleRate": 48000,
   "TargetChannels": 2,
   "Devices": [
@@ -235,6 +275,10 @@ Split into modular single-purpose files (`AudioConfig`, `DeviceManager`, `AudioP
   "PredecodePackets": 10,
   "PacketSizeLadderMs": [10, 50, 200, 500, 1000],
   "MaxBufferMs": 2500,
+  "LivePacketSizeMs": 5,
+  "LiveMaxBufferMs": 15,
+  "LiveWasapiLatencyMs": 10,
+  "AutoSilenceSpeaker": true,
   "MaxAutoAlignMs": 50.0,
   "SyncThresholdMs": 10.0,
   "ResyncDropMs": 20.0,
@@ -245,15 +289,26 @@ Split into modular single-purpose files (`AudioConfig`, `DeviceManager`, `AudioP
 }
 ```
 
+### CLI mode overrides
+
+```powershell
+dotnet run                    # Uses appsettings.json (default: Process / system)
+dotnet run -- process brave   # Capture Brave Browser only
+dotnet run -- loopback        # Endpoint loopback (e.g., Speaker / VB-Cable)
+dotnet run -- file            # Local test.mp3 with adaptive 10->1000 ms ramp
+```
+
 ### Module responsibilities
 
-- **`AudioConfig.cs`:** Strongly typed config loading (`System.Text.Json`) and validation.
+- **`AudioConfig.cs`:** Strongly typed config loading (`System.Text.Json`), CLI overrides, and validation.
 - **`DeviceManager.cs`:** Finds active stereo A2DP endpoints (`!Hands-Free && !Headset`) and prints `MixFormat`, periods, and config values.
 - **`AudioPacket.cs`:** Immutable PCM packet model + `CreateSilence()` factory.
-- **`PacketEngine.cs`:** Decode-once producer, optional mono→stereo and single `48 kHz` resampling, startup pre-decode, dynamic packet ladder (`TryStepUpPacketSize` / `TryResetPacketSize`), duration-based back-pressure, fan-out to all `InsertEngine`s.
-- **`InsertEngine.cs`:** One device's `ConcurrentQueue<AudioPacket>`, `WasapiOut`, independent volume scaling, safe `WaveBuffer` copy loops, probe ACK signal/timestamp, and consumption/buffer/underflow telemetry.
-- **`SyncCoordinator.cs`:** Generalized for **2+ devices**—runs synchronized warm-up, probe/ACK spread measurement, auto + manual delay injection relative to slowest ACK, packet ramp control, and live status logging.
-- **`Program.cs`:** Thin orchestrator; shuts down cleanly on Enter.
+- **`IAudioSource.cs` / `FileAudioSource.cs` / `LoopbackAudioSource.cs` / `ProcessLoopbackAudioSource.cs` / `LiveFloatRingBuffer.cs`:** Pluggable audio source layer supporting local files, endpoint loopback (with feedback-loop guard), and Windows 11 Process Loopback (`INCLUDE` app tree or `EXCLUDE` self PID).
+- **`PacketEngine.cs`:** Single-pass producer, optional mono→stereo and single `48 kHz` resampling, startup pre-decode, live real-time pacing, dynamic packet ladder (file mode), duration-based back-pressure, fan-out to all `InsertEngine`s.
+- **`InsertEngine.cs`:** One device's `ConcurrentQueue<AudioPacket>`, `WasapiOut` (mode-aware latency), independent volume scaling, safe `WaveBuffer` copy loops, probe ACK signal/timestamp, and consumption/buffer/underflow telemetry.
+- **`SpeakerSilencer.cs`:** Saves/zeros/restores `Speaker` endpoint volume `%` and `Mute` state across Enter, `Ctrl+C`, and `ProcessExit`.
+- **`SyncCoordinator.cs`:** Generalized for **2+ devices**—runs synchronized warm-up, probe/ACK spread measurement, auto + manual delay injection relative to slowest ACK, packet ramp control (file mode), and live status logging.
+- **`Program.cs`:** Thin orchestrator with non-blocking Enter / `Ctrl+C` shutdown.
 
 ---
 
@@ -272,15 +327,15 @@ Split into modular single-purpose files (`AudioConfig`, `DeviceManager`, `AudioP
 | E3.5: Auto laptop-mic test | Blocked | Mic attenuated to `-125 dBFS`; retry via phone + Audacity later |
 | E3.6: Two-thread warm-up (new MP3) | PASS | User reported "Working good" |
 | E3.7: Decode-once packet + ACK | PASS | `0` underflows, `0.00 ms` drift over `85 s`, fixed `WaveBuffer` bug |
-| E3.8: Modular engine + config + ramp | PASS | 5/5 clean runs, `0` underflows, ramped `10 → 1000 ms`, no missed tick |
-| E3.9: Long drift & reconnect check | Pending | 5–10 min continuous play + earbud disconnect/reconnect |
+| E3.8: Modular engine + config + ramp | PASS | 5/5 clean runs, `0` underflows, ramped `10 → 1000 ms` (git `5b9610b`) |
 | E3.10: Objective acoustic sync | Pending | Phone recording + Audacity click gap (true ms offset) |
-| E4: System / app audio capture | **Next major** | Abstract `IAudioSource` + Windows Process Loopback (or WASAPI loopback) with no feedback loop and low-latency packets (`10–40 ms`) |
-| E5: Movies / videos | Pending | Confirm inter-headphone sync AND A/V lip sync |
-| E6: Device compatibility | Pending | Test `OnePlus Buds 3`, `boAt`, `Pebble`, and other BT adapters |
+| **E4: System / app audio capture** | **PASS** | Win11 Process Loopback (Brave/Netflix), `SpeakerSilencer` auto-restore, **`~500 ms → ~100 ms`** delay, clean sync & crackle-free |
+| E4.4: Live clock-drift keeper | Pending | Handle ~320 ppm Realtek-vs-BT drift over multi-hour sessions |
+| E5: Movies / lip-sync (driver/VLC) | **Next** | VLC `J`/`K` test; evaluate virtual audio driver reporting A2DP latency for browsers |
+| E6: Device compatibility | Pending | Test `OnePlus Buds 3`, `boAt`, `Pebble`, 3-device fan-out, and other BT adapters |
 | E7: Android POC | Pending | Validate mobile routing feasibility |
 | E8: macOS / iOS evaluation | Pending | Identify platform capabilities and limits |
-| Product UI & packaging | Pending | Build only after core engine + E4/E5 validation |
+| Product UI & packaging | Pending | Build only after core engine + E5/E6 validation |
 
 ---
 
@@ -288,10 +343,10 @@ Split into modular single-purpose files (`AudioConfig`, `DeviceManager`, `AudioP
 
 Continue focused on **1 laptop → 2 Bluetooth devices**. Do **not** revisit WebSockets unless the user explicitly expands scope to Wi-Fi/multi-host streaming or a web UI control panel.
 
-Best immediate sequence:
-1. Optional 1-minute cleanup: delete `e35_capture.wav` and initialize Git (`git init` + `.gitignore`) to checkpoint the working E3.8 modular engine.
-2. Run a quick **5–10 minute drift test** + **swap a 2nd brand/model in `appsettings.json`** (e.g., `OnePlus Buds 3` or `boAt`/`Pebble`) to check `ManualDelayMs` and cross-brand stability.
-3. Introduce an **`IAudioSource` interface** in `PacketEngine` so `test.mp3` remains available while adding **E4: live Windows app/system audio capture** (Windows 11 Process Loopback API for zero feedback loop, keeping packets capped at `10–40 ms`).
-4. When ready for objective `< 10 ms` verification, use **phone recording + Audacity** (avoid the attenuated `AMD Audio Device` laptop mic unless Audio enhancements are confirmed off).
+Best immediate next steps:
+1. **E6 early check (fast):** Swap one earbud in `appsettings.json` for `OnePlus Buds 3` or a `boAt`/`Pebble` speaker (or add a 3rd entry to test 3-device fan-out!) and tune `ManualDelayMs` if needed.
+2. **E4.4 live clock-drift keeper:** Monitor `BufferedFrames` trend over 15–30 minutes and add gentle drift correction so live sessions never underflow from the ~320 ppm Realtek-vs-BT clock mismatch.
+3. **E5 movie lip-sync:** Verify perfect lip-sync in **VLC** (`J` / `K` offset ~`-100 ms`), and evaluate whether to prototype a signed virtual audio render driver (which silences speakers natively without volume tricks *and* reports A2DP latency so Netflix/YouTube auto-delay video).
+4. **Objective `< 10 ms` earbud-to-earbud check:** Phone recording + Audacity click test whenever ready.
 
 Always keep a clear distinction between (a) confirmed measurements/behavior on this laptop, (b) inferred causes, and (c) untested proposals. Remember the user prefers concise explanations, incremental experiments, and clean modular C# code.

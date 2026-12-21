@@ -14,7 +14,12 @@ public sealed class DeviceConfig
 
 public sealed class AudioConfig
 {
+    // SourceMode: "File" | "Loopback" | "Process"
+    public string SourceMode { get; set; } = "File";
     public string AudioFile { get; set; } = "test.mp3";
+    public string LoopbackDeviceName { get; set; } = "Speaker";
+    public string ProcessName { get; set; } = "system";
+
     public int TargetSampleRate { get; set; } = 48000;
     public int TargetChannels { get; set; } = 2;
     public List<DeviceConfig> Devices { get; set; } = [];
@@ -26,6 +31,13 @@ public sealed class AudioConfig
     public int PredecodePackets { get; set; } = 10;
     public int[] PacketSizeLadderMs { get; set; } = [10, 50, 200, 500, 1000];
     public int MaxBufferMs { get; set; } = 2500;
+
+    // Low-latency settings used automatically when SourceMode is "Loopback" or "Process"
+    public int LivePacketSizeMs { get; set; } = 10;
+    public int LiveMaxBufferMs { get; set; } = 30;
+    public int LiveWasapiLatencyMs { get; set; } = 15;
+    public bool AutoSilenceSpeaker { get; set; } = true;
+
     public double MaxAutoAlignMs { get; set; } = 50.0;
     public double SyncThresholdMs { get; set; } = 10.0;
     public double ResyncDropMs { get; set; } = 20.0;
@@ -58,10 +70,37 @@ public sealed class AudioConfig
         return config;
     }
 
+    public void ApplyCliOverrides(string[] args)
+    {
+        if (args.Length == 0) return;
+
+        string mode = args[0].ToLowerInvariant();
+        if (mode is "file" or "loopback" or "process")
+        {
+            SourceMode = mode;
+            if (args.Length >= 2 && !string.IsNullOrWhiteSpace(args[1]))
+            {
+                if (mode == "file") AudioFile = args[1];
+                else if (mode == "loopback") LoopbackDeviceName = args[1];
+                else if (mode == "process") ProcessName = args[1];
+            }
+        }
+        else
+        {
+            throw new ArgumentException(
+                $"Unknown argument '{args[0]}'. Usage: dotnet run [-- file [path] | loopback [device] | process [name|system]]");
+        }
+
+        Validate();
+    }
+
     public void Validate()
     {
-        if (string.IsNullOrWhiteSpace(AudioFile))
-            throw new InvalidOperationException("AudioFile must not be empty.");
+        string mode = SourceMode.ToLowerInvariant();
+        if (mode is not ("file" or "loopback" or "process"))
+            throw new InvalidOperationException("SourceMode must be 'File', 'Loopback', or 'Process'.");
+        if (mode == "file" && string.IsNullOrWhiteSpace(AudioFile))
+            throw new InvalidOperationException("AudioFile must not be empty when SourceMode is 'File'.");
         if (TargetSampleRate <= 0)
             throw new InvalidOperationException("TargetSampleRate must be positive.");
         if (TargetChannels is < 1 or > 2)
@@ -80,8 +119,8 @@ public sealed class AudioConfig
             throw new InvalidOperationException("InitialPacketMs must be positive.");
         if (PacketSizeLadderMs.Length == 0 || PacketSizeLadderMs.Any(ms => ms <= 0))
             throw new InvalidOperationException("PacketSizeLadderMs must contain positive values.");
-        if (MaxBufferMs <= 0)
-            throw new InvalidOperationException("MaxBufferMs must be positive.");
+        if (MaxBufferMs <= 0 || LivePacketSizeMs <= 0 || LiveMaxBufferMs <= 0 || LiveWasapiLatencyMs <= 0)
+            throw new InvalidOperationException("Buffer and packet size values must be positive.");
         if (DynamicRampStepUpChecks <= 0)
             throw new InvalidOperationException("DynamicRampStepUpChecks must be at least 1.");
     }

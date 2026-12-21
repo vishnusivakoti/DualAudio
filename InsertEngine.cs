@@ -17,7 +17,7 @@ public sealed class InsertEngine : IDisposable
     private readonly ManualResetEventSlim _probeAck = new(false);
     private bool _disposed;
 
-    public InsertEngine(ResolvedDevice resolved, AudioConfig config)
+    public InsertEngine(ResolvedDevice resolved, AudioConfig config, int wasapiLatencyMs)
     {
         _resolved = resolved;
         _stream = new PacketQueueStream(
@@ -30,7 +30,7 @@ public sealed class InsertEngine : IDisposable
             resolved.Device,
             AudioClientShareMode.Shared,
             useEventSync: true,
-            latency: config.WasapiLatencyMs);
+            latency: wasapiLatencyMs);
 
         _output.PlaybackStopped += (_, e) =>
         {
