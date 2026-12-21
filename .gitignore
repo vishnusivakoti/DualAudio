@@ -1,0 +1,8 @@
+bin/
+obj/
+*.user
+*.suo
+.vs/
+e35_capture.wav
+*.wav
+test.mp3
