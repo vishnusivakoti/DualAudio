@@ -1,5 +1,11 @@
 using DualBluetoothPOC;
 
+if (args.Length > 0 && args[0].Equals("probe", StringComparison.OrdinalIgnoreCase))
+{
+    LatencyProbe.Run();
+    return;
+}
+
 Console.WriteLine("=== DualBluetoothPOC — E4 Modular Packet Engine ===");
 
 AudioConfig config;

@@ -1,9 +1,9 @@
 # Dual Bluetooth Audio Sharing — Project Context & Engineering Handoff
 
-**Last updated:** 22 December 2026 (00:33 IST)  
+**Last updated:** 25 December 2026 (01:30 IST)  
 **Project / proof of concept:** `DualBluetoothPOC`  
-**Current focus:** Single Windows laptop → 2 Bluetooth headphones (no Wi-Fi/WebSockets/multi-host scope yet).  
-**Status:** **E4 live system/app audio capture VALIDATED on Windows 11 Build `26320`** using Process Loopback (`excluding self PID`) + `SpeakerSilencer` (auto save/zero/restore speaker volume). Confirmed working on **Brave and Netflix** with clean earbud-to-earbud sync, crackle-free playback, speaker volume restore on exit, and total latency vs. wired laptop speakers reduced from **`~500 ms` → `~100 ms`** (Classic Bluetooth A2DP hardware floor). Next: E5 movie/lip-sync refinement, long-session drift keeper, and E6 cross-brand testing.
+**Current focus:** Single Windows laptop → 2 Bluetooth headphones, preparing **Option 2 (product-grade `DualBT Virtual Speaker` WaveRT driver)**.  
+**Status:** E4 live Process Loopback + `SpeakerSilencer` validated and pushed to GitHub (`https://github.com/vishnusivakoti/DualAudio`, `main`). Active-stream latency probe (`dotnet run -- probe`) verified `OnePlus Buds 4` reports `~165.3 ms` via `IAudioClock::GetPosition()` (`BeyondPad`) while `OPPO Enco Air3 Pro` reports only `~16.4 ms`. `VIRTUAL_DRIVER_PLAN.md` created; next step is installing VS 2022 + Windows SDK `26100` + WDK `26100` to build stock `SysVAD`.
 
 ---
 
@@ -231,6 +231,13 @@ Added `SpeakerSilencer.cs` (saves exact speaker `%` and `Mute` state, sets volum
   - **Audio quality:** crackle-free.
   - **Speaker restore:** original `%` restored properly on exit.
 
+### E4.4 — Active-stream Windows latency probe (`LatencyProbe.cs` / `dotnet run -- probe`) (PASS)
+Measured `IAudioClient::GetStreamLatency()`, `DefaultDevicePeriod`, `CurrentPadding`, and `BeyondPad = (Written − AudioClock.GetPosition()) − CurrentPadding` over a 3-second active silent stream:
+- **`Headphones (OnePlus Buds 4)`:** `Period = 10.00 ms`, `StreamLatency = 0.00 ms`, **`BeyondPad = 160.4 – 169.4 ms` (avg `165.3 ms`)** — supports Bluetooth AVDTP Delay Reporting.
+- **`Headphones (OPPO Enco Air3 Pro)`:** `Period = 10.00 ms`, `StreamLatency = 0.00 ms`, **`BeyondPad = 13.7 – 19.7 ms` (avg `16.4 ms`)** — air/DSP lag is unreported.
+- **`Speaker (Realtek(R) Audio)`:** `Period = 10.67 ms`, `StreamLatency = 0.00 ms`, **`BeyondPad = 13.4 – 20.6 ms` (avg `17.6 ms`)**.
+- **Key driver design takeaway:** `DualBT Virtual Speaker` must offset **`KSAUDIO_PRESENTATION_POSITION`** (backing `IAudioClock::GetPosition()`), **not** rely solely on `GetStreamLatency()`, and run cleanly at `48 kHz / 10.00 ms`. Never blindly trust `< 40 ms` `BeyondPad` on Bluetooth devices.
+
 ---
 
 ## 5. Open Engineering Issues & Honest Caveats
@@ -296,6 +303,7 @@ dotnet run                    # Uses appsettings.json (default: Process / system
 dotnet run -- process brave   # Capture Brave Browser only
 dotnet run -- loopback        # Endpoint loopback (e.g., Speaker / VB-Cable)
 dotnet run -- file            # Local test.mp3 with adaptive 10->1000 ms ramp
+dotnet run -- probe           # Active-stream latency & BeyondPad probe
 ```
 
 ### Module responsibilities
